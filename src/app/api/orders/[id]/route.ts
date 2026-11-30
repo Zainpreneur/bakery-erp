@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
-import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { orders } from "@/lib/schema";
 import { apiRoute, notFound } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 export const GET = apiRoute(async (request, { params }) => {
   await requireUser(request);
 
   const { id } = await params;
-  const order = await prisma.order.findUnique({
-    where: { id },
-    include: { customer: true, items: { include: { product: true } }, createdBy: true },
+  const order = await db.query.orders.findFirst({
+    where: eq(orders.id, id),
+    with: { customer: true, items: { with: { product: true } }, createdBy: true },
   });
   if (!order) notFound("Order");
 

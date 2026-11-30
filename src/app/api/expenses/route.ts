@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { desc } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { expenses } from "@/lib/schema";
 import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/db";
 import { apiRoute, parseBody } from "@/lib/http";
 
 const expenseSchema = z.object({
@@ -14,16 +16,17 @@ const expenseSchema = z.object({
 export const GET = apiRoute(async (request) => {
   await requireUser(request);
 
-  const expenses = await prisma.expense.findMany({ orderBy: { date: "desc" } });
-  return NextResponse.json(expenses);
+  const rows = await db.select().from(expenses).orderBy(desc(expenses.date));
+  return NextResponse.json(rows);
 });
 
 export const POST = apiRoute(async (request) => {
   await requireUser(request);
 
   const data = await parseBody(request, expenseSchema);
-  const expense = await prisma.expense.create({
-    data: { ...data, date: data.date ? new Date(data.date) : new Date() },
-  });
+  const [expense] = await db
+    .insert(expenses)
+    .values({ ...data, date: data.date ? new Date(data.date) : new Date() })
+    .returning();
   return NextResponse.json(expense, { status: 201 });
 });

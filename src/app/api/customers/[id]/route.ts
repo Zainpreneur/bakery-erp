@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { desc, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { customers, orders } from "@/lib/schema";
 import { apiRoute, parseBody, notFound } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 
@@ -16,12 +18,16 @@ export const GET = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
-  const customer = await prisma.customer.findUnique({
-    where: { id },
-    include: { orders: { orderBy: { createdAt: "desc" }, take: 20 } },
-  });
+  const customer = await db.query.customers.findFirst({ where: eq(customers.id, id) });
   if (!customer) notFound("Customer");
-  return NextResponse.json(customer);
+
+  const customerOrders = await db.query.orders.findMany({
+    where: eq(orders.customerId, id),
+    orderBy: desc(orders.createdAt),
+    limit: 20,
+  });
+
+  return NextResponse.json({ ...customer, orders: customerOrders });
 });
 
 export const PUT = apiRoute(async (request, { params }) => {
@@ -29,10 +35,11 @@ export const PUT = apiRoute(async (request, { params }) => {
   const { id } = await params;
 
   const data = await parseBody(request, customerSchema.partial());
-  const customer = await prisma.customer.update({
-    where: { id },
-    data: { ...data, email: data.email || undefined },
-  });
+  const [customer] = await db
+    .update(customers)
+    .set({ ...data, email: data.email || undefined })
+    .where(eq(customers.id, id))
+    .returning();
   return NextResponse.json(customer);
 });
 
@@ -40,6 +47,6 @@ export const DELETE = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
-  await prisma.customer.delete({ where: { id } });
+  await db.delete(customers).where(eq(customers.id, id));
   return new NextResponse(null, { status: 204 });
 });

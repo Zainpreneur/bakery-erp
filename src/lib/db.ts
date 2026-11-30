@@ -1,7 +1,13 @@
-import { PrismaClient } from "@prisma/client";
+import Database from "better-sqlite3";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import * as schema from "./schema";
 
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+const dbPath = (process.env.DATABASE_URL || "file:./dev.db").replace(/^file:/, "");
 
-export const prisma = globalForPrisma.prisma ?? new PrismaClient();
+const sqlite = new Database(dbPath);
+sqlite.pragma("journal_mode = WAL");
+sqlite.pragma("foreign_keys = ON");
+sqlite.pragma("busy_timeout = 5000");
 
-if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
+export const db = drizzle(sqlite, { schema });
+export { schema };

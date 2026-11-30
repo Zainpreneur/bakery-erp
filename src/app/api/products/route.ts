@@ -1,20 +1,21 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { asc, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { products, recipeItems } from "@/lib/schema";
 import { apiRoute, parseBody } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 
-// GET /api/products — mirrors Express GET "/" (active-only filter via ?active=true)
 export const GET = apiRoute(async (request) => {
   await requireUser(request);
 
   const activeOnly = new URL(request.url).searchParams.get("active") === "true";
-  const products = await prisma.product.findMany({
-    where: activeOnly ? { isActive: true } : undefined,
-    orderBy: { name: "asc" },
-    include: { recipeItems: { include: { ingredient: true } } },
+  const productsList = await db.query.products.findMany({
+    where: activeOnly ? eq(products.isActive, true) : undefined,
+    orderBy: asc(products.name),
+    with: { recipeItems: { with: { ingredient: true } } },
   });
-  return NextResponse.json(products);
+  return NextResponse.json(productsList);
 });
 
 const recipeItemSchema = z.object({
@@ -32,22 +33,29 @@ const productSchema = z.object({
   recipeItems: z.array(recipeItemSchema).default([]),
 });
 
-// POST /api/products — mirrors Express POST "/"
 export const POST = apiRoute(async (request) => {
   await requireUser(request);
 
   const data = await parseBody(request, productSchema);
-  const product = await prisma.product.create({
-    data: {
+  const [product] = await db
+    .insert(products)
+    .values({
       name: data.name,
       description: data.description,
       category: data.category,
       price: data.price,
       isActive: data.isActive,
       imageUrl: data.imageUrl,
-      recipeItems: { create: data.recipeItems },
-    },
-    include: { recipeItems: { include: { ingredient: true } } },
+    })
+    .returning();
+
+  if (data.recipeItems.length > 0) {
+    await db.insert(recipeItems).values(data.recipeItems.map((r) => ({ ...r, productId: product.id })));
+  }
+
+  const full = await db.query.products.findFirst({
+    where: eq(products.id, product.id),
+    with: { recipeItems: { with: { ingredient: true } } },
   });
-  return NextResponse.json(product, { status: 201 });
+  return NextResponse.json(full, { status: 201 });
 });

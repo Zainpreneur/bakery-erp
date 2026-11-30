@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-
-import { prisma } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { bakeBatches } from "@/lib/schema";
 import { apiRoute, parseBody, notFound } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 import { BATCH_PRIORITIES, BATCH_STAGES } from "../route";
@@ -20,18 +21,22 @@ export const PATCH = apiRoute(async (request, context) => {
   const { id } = await context.params;
   const data = await parseBody(request, updateSchema);
 
-  const existing = await prisma.bakeBatch.findUnique({ where: { id } });
+  const existing = await db.query.bakeBatches.findFirst({ where: eq(bakeBatches.id, id) });
   if (!existing) notFound("Batch");
 
-  const batch = await prisma.bakeBatch.update({
-    where: { id },
-    data: {
+  await db
+    .update(bakeBatches)
+    .set({
       ...data,
       dueDate: data.dueDate === undefined ? undefined : data.dueDate ? new Date(data.dueDate) : null,
-    },
-    include: {
-      product: { select: { id: true, name: true, category: true, imageUrl: true } },
-      assignee: { select: { id: true, name: true } },
+    })
+    .where(eq(bakeBatches.id, id));
+
+  const batch = await db.query.bakeBatches.findFirst({
+    where: eq(bakeBatches.id, id),
+    with: {
+      product: { columns: { id: true, name: true, category: true, imageUrl: true } },
+      assignee: { columns: { id: true, name: true } },
     },
   });
   return NextResponse.json(batch);
@@ -40,6 +45,6 @@ export const PATCH = apiRoute(async (request, context) => {
 export const DELETE = apiRoute(async (request, context) => {
   await requireUser(request);
   const { id } = await context.params;
-  await prisma.bakeBatch.delete({ where: { id } });
+  await db.delete(bakeBatches).where(eq(bakeBatches.id, id));
   return new NextResponse(null, { status: 204 });
 });

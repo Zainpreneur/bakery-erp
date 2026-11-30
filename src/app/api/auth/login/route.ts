@@ -1,7 +1,9 @@
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { users } from "@/lib/schema";
 import { apiRoute, parseBody, HttpError } from "@/lib/http";
 import { signToken, TOKEN_COOKIE, sessionCookieOptions, type Role } from "@/lib/auth";
 
@@ -12,7 +14,7 @@ const loginSchema = z.object({
 
 export const POST = apiRoute(async (request) => {
   const data = await parseBody(request, loginSchema);
-  const user = await prisma.user.findUnique({ where: { email: data.email.toLowerCase() } });
+  const user = await db.query.users.findFirst({ where: eq(users.email, data.email.toLowerCase()) });
 
   if (!user || !user.active) {
     throw new HttpError(401, "Invalid email or password");

@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-
-import { prisma } from "@/lib/db";
+import { count, desc, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { bakeBatches, products } from "@/lib/schema";
 import { apiRoute, parseBody } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 
@@ -19,18 +20,19 @@ const batchSchema = z.object({
 });
 
 async function generateBatchNumber() {
-  const count = await prisma.bakeBatch.count();
+  const [row] = await db.select({ count: count() }).from(bakeBatches);
+  const c = row?.count ?? 0;
   const year = new Date().getFullYear();
-  return `BATCH-${year}-${String(count + 1).padStart(4, "0")}`;
+  return `BATCH-${year}-${String(c + 1).padStart(4, "0")}`;
 }
 
 export const GET = apiRoute(async (request) => {
   await requireUser(request);
-  const batches = await prisma.bakeBatch.findMany({
-    orderBy: { createdAt: "desc" },
-    include: {
-      product: { select: { id: true, name: true, category: true, imageUrl: true } },
-      assignee: { select: { id: true, name: true } },
+  const batches = await db.query.bakeBatches.findMany({
+    orderBy: desc(bakeBatches.createdAt),
+    with: {
+      product: { columns: { id: true, name: true, category: true, imageUrl: true } },
+      assignee: { columns: { id: true, name: true } },
     },
   });
   return NextResponse.json(batches);
@@ -40,13 +42,14 @@ export const POST = apiRoute(async (request) => {
   const user = await requireUser(request);
   const data = await parseBody(request, batchSchema);
 
-  const product = await prisma.product.findUnique({ where: { id: data.productId } });
+  const product = await db.query.products.findFirst({ where: eq(products.id, data.productId) });
   if (!product) {
     return NextResponse.json({ error: "Product not found." }, { status: 404 });
   }
 
-  const batch = await prisma.bakeBatch.create({
-    data: {
+  const [batch] = await db
+    .insert(bakeBatches)
+    .values({
       batchNumber: await generateBatchNumber(),
       productId: data.productId,
       quantity: data.quantity,
@@ -55,11 +58,15 @@ export const POST = apiRoute(async (request) => {
       assignedTo: data.assignedTo || user.sub,
       dueDate: data.dueDate ? new Date(data.dueDate) : null,
       notes: data.notes || null,
-    },
-    include: {
-      product: { select: { id: true, name: true, category: true, imageUrl: true } },
-      assignee: { select: { id: true, name: true } },
+    })
+    .returning();
+
+  const full = await db.query.bakeBatches.findFirst({
+    where: eq(bakeBatches.id, batch.id),
+    with: {
+      product: { columns: { id: true, name: true, category: true, imageUrl: true } },
+      assignee: { columns: { id: true, name: true } },
     },
   });
-  return NextResponse.json(batch, { status: 201 });
+  return NextResponse.json(full, { status: 201 });
 });

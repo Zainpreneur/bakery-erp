@@ -1,21 +1,21 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
-import { apiRoute, parseBody, notFound } from "@/lib/http";
+import { count, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { orderItems, products, recipeItems } from "@/lib/schema";
+import { apiRoute, parseBody, HttpError, notFound } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 
-// GET /api/products/:id — mirrors Express GET "/:id"
 export const GET = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
-  const product = await prisma.product.findUnique({
-    where: { id },
-    include: { recipeItems: { include: { ingredient: true } } },
+  const product = await db.query.products.findFirst({
+    where: eq(products.id, id),
+    with: { recipeItems: { with: { ingredient: true } } },
   });
   if (!product) notFound("Product");
 
-  // Compute recipe cost and how many units can currently be made given ingredient stock.
   const recipeCost = product.recipeItems.reduce(
     (sum, item) => sum + item.quantity * item.ingredient.costPerUnit,
     0
@@ -47,46 +47,41 @@ const productSchema = z.object({
   recipeItems: z.array(recipeItemSchema).default([]),
 });
 
-// PUT /api/products/:id — mirrors Express PUT "/:id"
 export const PUT = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
   const data = await parseBody(request, productSchema.partial());
-  const { recipeItems, ...rest } = data;
+  const { recipeItems: newRecipeItems, ...rest } = data;
 
-  const product = await prisma.$transaction(async (tx) => {
-    if (recipeItems) {
-      await tx.recipeItem.deleteMany({ where: { productId: id } });
-      await tx.recipeItem.createMany({
-        data: recipeItems.map((r) => ({ ...r, productId: id })),
-      });
+  await db.transaction(async (tx) => {
+    if (newRecipeItems) {
+      await tx.delete(recipeItems).where(eq(recipeItems.productId, id));
+      if (newRecipeItems.length > 0) {
+        await tx.insert(recipeItems).values(newRecipeItems.map((r) => ({ ...r, productId: id })));
+      }
     }
-    return tx.product.update({
-      where: { id },
-      data: rest,
-      include: { recipeItems: { include: { ingredient: true } } },
-    });
+    await tx.update(products).set(rest).where(eq(products.id, id));
   });
 
+  const product = await db.query.products.findFirst({
+    where: eq(products.id, id),
+    with: { recipeItems: { with: { ingredient: true } } },
+  });
   return NextResponse.json(product);
 });
 
-// DELETE /api/products/:id — mirrors Express DELETE "/:id"
 export const DELETE = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
-  const inUse = await prisma.orderItem.count({ where: { productId: id } });
+  const [row] = await db.select({ count: count() }).from(orderItems).where(eq(orderItems.productId, id));
+  const inUse = row?.count ?? 0;
   if (inUse > 0) {
-    // Preserve order history: soft-delete instead of hard delete.
-    const product = await prisma.product.update({
-      where: { id },
-      data: { isActive: false },
-    });
+    const [product] = await db.update(products).set({ isActive: false }).where(eq(products.id, id)).returning();
     return NextResponse.json({ ...product, softDeleted: true });
   }
-  await prisma.recipeItem.deleteMany({ where: { productId: id } });
-  await prisma.product.delete({ where: { id } });
+  await db.delete(recipeItems).where(eq(recipeItems.productId, id));
+  await db.delete(products).where(eq(products.id, id));
   return new NextResponse(null, { status: 204 });
 });

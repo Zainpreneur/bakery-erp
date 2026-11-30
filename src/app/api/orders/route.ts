@@ -1,9 +1,10 @@
-import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { and, count, desc, eq, gte, inArray, lte } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { ingredients, orders, orderItems, products, recipeItems, inventoryTransactions } from "@/lib/schema";
 import { apiRoute, HttpError, notFound, parseBody } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 const orderItemSchema = z.object({
   productId: z.string().min(1),
@@ -20,9 +21,10 @@ const orderSchema = z.object({
 });
 
 async function generateOrderNumber() {
-  const count = await prisma.order.count();
+  const [row] = await db.select({ count: count() }).from(orders);
+  const c = row?.count ?? 0;
   const year = new Date().getFullYear();
-  return `ORD-${year}-${String(count + 1).padStart(5, "0")}`;
+  return `ORD-${year}-${String(c + 1).padStart(5, "0")}`;
 }
 
 export const GET = apiRoute(async (request) => {
@@ -34,35 +36,32 @@ export const GET = apiRoute(async (request) => {
   const from = searchParams.get("from") ?? undefined;
   const to = searchParams.get("to") ?? undefined;
 
-  const where: Prisma.OrderWhereInput = {
-    status: status || undefined,
-    customerId: customerId || undefined,
-    createdAt:
-      from || to
-        ? { gte: from ? new Date(from) : undefined, lte: to ? new Date(to) : undefined }
-        : undefined,
-  };
+  const conditions = [];
+  if (status) conditions.push(eq(orders.status, status));
+  if (customerId) conditions.push(eq(orders.customerId, customerId));
+  if (from) conditions.push(gte(orders.createdAt, new Date(from)));
+  if (to) conditions.push(lte(orders.createdAt, new Date(to)));
+  const where = conditions.length ? and(...conditions) : undefined;
 
-  const orders = await prisma.order.findMany({
+  const ordersList = await db.query.orders.findMany({
     where,
-    orderBy: { createdAt: "desc" },
-    include: { customer: true, items: { include: { product: true } } },
+    orderBy: desc(orders.createdAt),
+    with: { customer: true, items: { with: { product: true } } },
   });
 
-  return NextResponse.json(orders);
+  return NextResponse.json(ordersList);
 });
 
 export const POST = apiRoute(async (request) => {
   const createdById = (await requireUser(request)).sub;
   const data = await parseBody(request, orderSchema);
 
-  const products = await prisma.product.findMany({
-    where: { id: { in: data.items.map((i) => i.productId) } },
-    include: { recipeItems: true },
+  const productsList = await db.query.products.findMany({
+    where: inArray(products.id, data.items.map((i) => i.productId)),
+    with: { recipeItems: true },
   });
-  const productMap = new Map(products.map((p) => [p.id, p]));
+  const productMap = new Map(productsList.map((p) => [p.id, p]));
 
-  // Verify every product exists, and aggregate total ingredient consumption across the order.
   const ingredientUsage = new Map<string, number>();
   for (const item of data.items) {
     const product = productMap.get(item.productId);
@@ -74,8 +73,10 @@ export const POST = apiRoute(async (request) => {
   }
 
   const ingredientIds = [...ingredientUsage.keys()];
-  const ingredients = await prisma.ingredient.findMany({ where: { id: { in: ingredientIds } } });
-  const ingredientMap = new Map(ingredients.map((i) => [i.id, i]));
+  const ingredientsList = ingredientIds.length
+    ? await db.query.ingredients.findMany({ where: inArray(ingredients.id, ingredientIds) })
+    : [];
+  const ingredientMap = new Map(ingredientsList.map((i) => [i.id, i]));
 
   const shortages = ingredientIds
     .map((id) => {
@@ -106,9 +107,11 @@ export const POST = apiRoute(async (request) => {
         ? "PARTIAL"
         : "UNPAID";
 
-  const order = await prisma.$transaction(async (tx) => {
-    const created = await tx.order.create({
-      data: {
+  let createdId: string;
+  await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(orders)
+      .values({
         orderNumber,
         customerId: data.customerId || null,
         orderType: data.orderType,
@@ -118,28 +121,28 @@ export const POST = apiRoute(async (request) => {
         paidAmount: data.paidAmount,
         paymentStatus,
         createdById,
-        items: { create: itemsWithPricing },
-      },
-      include: { items: { include: { product: true } }, customer: true },
-    });
+      })
+      .returning();
+    createdId = created.id;
+
+    await tx.insert(orderItems).values(itemsWithPricing.map((i) => ({ ...i, orderId: created.id })));
 
     for (const [ingredientId, quantity] of ingredientUsage.entries()) {
-      await tx.inventoryTransaction.create({
-        data: {
-          ingredientId,
-          type: "USAGE",
-          quantity: -quantity,
-          note: `Used for order ${orderNumber}`,
-          createdById,
-        },
+      const ing = ingredientMap.get(ingredientId)!;
+      await tx.insert(inventoryTransactions).values({
+        ingredientId,
+        type: "USAGE",
+        quantity: -quantity,
+        note: `Used for order ${orderNumber}`,
+        createdById,
       });
-      await tx.ingredient.update({
-        where: { id: ingredientId },
-        data: { quantityInStock: { decrement: quantity } },
-      });
+      await tx.update(ingredients).set({ quantityInStock: ing.quantityInStock - quantity }).where(eq(ingredients.id, ingredientId));
     }
+  });
 
-    return created;
+  const order = await db.query.orders.findFirst({
+    where: eq(orders.id, createdId!),
+    with: { items: { with: { product: true } }, customer: true },
   });
 
   return NextResponse.json(order, { status: 201 });

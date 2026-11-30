@@ -1,23 +1,28 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { count, desc, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { ingredients, inventoryTransactions, recipeItems } from "@/lib/schema";
 import { apiRoute, parseBody, HttpError, notFound } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 
-// GET /api/ingredients/:id — mirrors Express GET "/:id"
 export const GET = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
-  const ingredient = await prisma.ingredient.findUnique({
-    where: { id },
-    include: {
-      supplier: true,
-      transactions: { orderBy: { createdAt: "desc" }, take: 30 },
-    },
+  const ingredient = await db.query.ingredients.findFirst({
+    where: eq(ingredients.id, id),
+    with: { supplier: true },
   });
   if (!ingredient) notFound("Ingredient");
-  return NextResponse.json(ingredient);
+
+  const transactions = await db.query.inventoryTransactions.findMany({
+    where: eq(inventoryTransactions.ingredientId, id),
+    orderBy: desc(inventoryTransactions.createdAt),
+    limit: 30,
+  });
+
+  return NextResponse.json({ ...ingredient, transactions });
 });
 
 const ingredientSchema = z.object({
@@ -29,23 +34,22 @@ const ingredientSchema = z.object({
   supplierId: z.string().nullable().optional(),
 });
 
-// PUT /api/ingredients/:id — mirrors Express PUT "/:id"
 export const PUT = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
   const data = await parseBody(request, ingredientSchema.partial());
-  const ingredient = await prisma.ingredient.update({ where: { id }, data });
+  const [ingredient] = await db.update(ingredients).set(data).where(eq(ingredients.id, id)).returning();
   return NextResponse.json(ingredient);
 });
 
-// DELETE /api/ingredients/:id — mirrors Express DELETE "/:id"
 export const DELETE = apiRoute(async (request, { params }) => {
   await requireUser(request);
   const { id } = await params;
 
-  const inUse = await prisma.recipeItem.count({ where: { ingredientId: id } });
+  const [row] = await db.select({ count: count() }).from(recipeItems).where(eq(recipeItems.ingredientId, id));
+  const inUse = row?.count ?? 0;
   if (inUse > 0) throw new HttpError(409, "Cannot delete an ingredient used in recipes");
-  await prisma.ingredient.delete({ where: { id } });
+  await db.delete(ingredients).where(eq(ingredients.id, id));
   return new NextResponse(null, { status: 204 });
 });

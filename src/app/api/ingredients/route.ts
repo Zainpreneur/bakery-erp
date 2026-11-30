@@ -1,22 +1,22 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { prisma } from "@/lib/db";
+import { asc } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { ingredients } from "@/lib/schema";
 import { apiRoute, parseBody } from "@/lib/http";
 import { requireUser } from "@/lib/auth";
 
-// GET /api/ingredients — mirrors Express GET "/" (low-stock filter via ?lowStock=true)
 export const GET = apiRoute(async (request) => {
   await requireUser(request);
 
   const lowStockOnly = new URL(request.url).searchParams.get("lowStock") === "true";
-  const ingredients = await prisma.ingredient.findMany({
-    where: undefined,
-    orderBy: { name: "asc" },
-    include: { supplier: true },
+  const ingredientsList = await db.query.ingredients.findMany({
+    orderBy: asc(ingredients.name),
+    with: { supplier: true },
   });
   const result = lowStockOnly
-    ? ingredients.filter((i) => i.quantityInStock <= i.reorderThreshold)
-    : ingredients;
+    ? ingredientsList.filter((i) => i.quantityInStock <= i.reorderThreshold)
+    : ingredientsList;
   return NextResponse.json(result);
 });
 
@@ -29,11 +29,10 @@ const ingredientSchema = z.object({
   supplierId: z.string().nullable().optional(),
 });
 
-// POST /api/ingredients — mirrors Express POST "/"
 export const POST = apiRoute(async (request) => {
   await requireUser(request);
 
   const data = await parseBody(request, ingredientSchema);
-  const ingredient = await prisma.ingredient.create({ data });
+  const [ingredient] = await db.insert(ingredients).values(data).returning();
   return NextResponse.json(ingredient, { status: 201 });
 });

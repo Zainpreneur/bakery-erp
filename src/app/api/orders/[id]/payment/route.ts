@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/db";
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { orders } from "@/lib/schema";
 import { apiRoute, notFound, parseBody } from "@/lib/http";
+import { requireUser } from "@/lib/auth";
 
 const paymentSchema = z.object({
   paidAmount: z.number().nonnegative(),
@@ -14,7 +16,7 @@ export const PUT = apiRoute(async (request, { params }) => {
   const { id } = await params;
   const { paidAmount } = await parseBody(request, paymentSchema);
 
-  const existing = await prisma.order.findUnique({ where: { id } });
+  const existing = await db.query.orders.findFirst({ where: eq(orders.id, id) });
   if (!existing) notFound("Order");
 
   const paymentStatus =
@@ -24,10 +26,7 @@ export const PUT = apiRoute(async (request, { params }) => {
         ? "PARTIAL"
         : "UNPAID";
 
-  const order = await prisma.order.update({
-    where: { id },
-    data: { paidAmount, paymentStatus },
-  });
+  const [order] = await db.update(orders).set({ paidAmount, paymentStatus }).where(eq(orders.id, id)).returning();
 
   return NextResponse.json(order);
 });

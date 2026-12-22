@@ -1,13 +1,24 @@
-import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { createClient } from "@libsql/client";
+import { drizzle } from "drizzle-orm/libsql";
 import * as schema from "./schema";
+import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 
-const dbPath = (process.env.DATABASE_URL || "file:./dev.db").replace(/^file:/, "");
+const isVercel = process.env.VERCEL === "1";
+const resolvedUrl = process.env.DATABASE_URL || "file:./dev.db";
+const dbFile = isVercel ? "/tmp/dev.db" : resolvedUrl.replace(/^file:/, "");
 
-const sqlite = new Database(dbPath);
-sqlite.pragma("journal_mode = WAL");
-sqlite.pragma("foreign_keys = ON");
-sqlite.pragma("busy_timeout = 5000");
+if (isVercel && !existsSync(dbFile)) {
+  const srcDb = "./dev.db";
+  if (existsSync(srcDb)) {
+    mkdirSync("/tmp", { recursive: true });
+    copyFileSync(srcDb, dbFile);
+  }
+}
 
-export const db = drizzle(sqlite, { schema });
+const client = createClient({
+  url: `file:${dbFile}`,
+  offline: true,
+});
+
+export const db = drizzle(client, { schema });
 export { schema };

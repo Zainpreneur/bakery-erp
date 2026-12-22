@@ -27,3 +27,4 @@ prisma/*.db-journal
 # Vite
 client/dist/
 client/.vite/
+.vercel
